@@ -1,0 +1,40 @@
+version: 0.2
+
+phases:
+  install:
+    commands:
+      - echo Installing Terraform...
+      - wget https://releases.hashicorp.com/terraform/1.13.2/terraform_1.13.2_linux_amd64.zip
+      - unzip terraform_1.13.2_linux_amd64.zip && mv terraform /usr/local/bin/ && terraform --version
+
+  pre_build:
+    commands:
+      - echo Retrieving AWS credentials from Secret Manager...
+      - |
+        SECRET=$(aws secretsmanager get-secret-value --secret-id terraform_user_credentials --query SecretString --output text)
+        export AWS_ACCESS_KEY_ID=$(echo $SECRET | jq -r '.AWS_ACCESS_KEY_ID')
+        export AWS_SECRET_ACCESS_KEY=$(echo $SECRET | jq -r '.AWS_SECRET_ACCESS_KEY')
+      - echo AWS credentials exported successfully.
+
+  build:
+    commands:
+      - echo "Initializing Terraform..."
+      - terraform init -backend-config="bucket=${TFSTATE_BUCKET}" -backend-config="key=${TFSTATE_KEY}" -backend-config="region=${AWS_DEFAULT_REGION}"  -no-color
+      - echo Setting Terraform workspace...
+      - |
+        if terraform workspace list | grep -q "${STAGE}.${AWS_DEFAULT_REGION}"; then
+          echo "Workspace ${STAGE}.${AWS_DEFAULT_REGION} exists. Selecting it..."
+          terraform workspace select "${STAGE}.${AWS_DEFAULT_REGION}"
+        else
+          echo "Workspace ${STAGE}.${AWS_DEFAULT_REGION} does not exist. Creating and selecting it..."
+          terraform workspace new "${STAGE}.${AWS_DEFAULT_REGION}"
+          terraform workspace select "${STAGE}.${AWS_DEFAULT_REGION}"
+        fi
+      - echo Planning Terraform...
+      - terraform plan -parallelism=20 -no-color -compact-warnings -out=tfplan-${STAGE}-${AWS_DEFAULT_REGION}
+
+artifacts:
+  files:
+    - '**/*'
+    - 'tfplan-*'
+    - '.terraform/**'
